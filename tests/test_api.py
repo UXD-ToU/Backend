@@ -65,7 +65,7 @@ def test_link_returns_lowest_price_regardless_of_stock(client, monkeypatch):
     ))
     result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
     assert result.status_code == 200
-    assert result.json() == {"name": "향수", "brand": "브랜드", "price": 79000}
+    assert result.json() == {"name": "향수", "brand": "브랜드", "price": 79000, "imageUrl": None}
 
 
 @pytest.mark.parametrize("url", [None, "", "file:///etc/passwd", "http://127.0.0.1/", "https://other.example/", "https://shop.example:81/"])
@@ -113,7 +113,7 @@ def test_photo_uses_exact_product_image_only(client, monkeypatch):
     ))
     result = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
     assert result.status_code == 200
-    assert result.json() == {"name": "일치 상품", "brand": None, "price": 109000}
+    assert result.json() == {"name": "일치 상품", "brand": None, "price": 109000, "imageUrl": PHOTO}
 
 
 def test_no_confirmed_match_returns_nulls(client, monkeypatch):
@@ -124,7 +124,7 @@ def test_no_confirmed_match_returns_nulls(client, monkeypatch):
     outbound(monkeypatch, lambda _: product_response(name="다른 상품", image="/other.jpg", offers=offer(109000)))
     response = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
     assert response.status_code == 200
-    assert response.json() == AnalysisResult().model_dump()
+    assert response.json() == AnalysisResult().model_dump(by_alias=True)
 
 
 def test_blocks_redirect_to_unapproved_host(client, monkeypatch):
@@ -212,3 +212,42 @@ def test_reads_nested_prices_from_the_selected_product_only():
         {"@type": "Product", "url": SHOP + "/related", "offers": offer(1000)},
     )
     assert product_fetch.parse_product_page(html, SHOP).price == 69900
+
+
+def test_ably_link_extracts_public_meta_without_guessing_price(client, monkeypatch):
+    monkeypatch.setenv("TOU_PRODUCT_HOSTS", "mobile.a-bly.com")
+    html = """
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="톤업크림 - 에이블리">
+        <meta property="og:image" content="https://imgb.a-bly.com/data/goods/cream.jpg">
+    """
+    outbound(monkeypatch, lambda _: httpx.Response(200, text=html, headers={"Content-Type": "text/html"}))
+    response = client.post("/api/v1/gifts/analyze", json={"url": "https://mobile.a-bly.com/goods/65411962"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "name": "톤업크림", "brand": None, "price": None,
+        "imageUrl": "https://imgb.a-bly.com/data/goods/cream.jpg",
+    }
+
+
+def test_link_compares_structured_and_meta_prices(client, monkeypatch):
+    html = page({"@type": "Product", "name": "패딩", "image": "/product.jpg", "offers": offer(133400)}) + """
+        <meta property="product:brand" content="디미트리블랙">
+        <meta property="product:price:amount" content="69900">
+        <meta property="product:price:currency" content="KRW">
+        <meta property="og:image" content="/preview.jpg">
+    """
+    outbound(monkeypatch, lambda _: httpx.Response(200, text=html, headers={"Content-Type": "text/html"}))
+    result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert result.status_code == 200
+    assert result.json() == {
+        "name": "패딩", "brand": "디미트리블랙", "price": 69900,
+        "imageUrl": "https://shop.example/product.jpg",
+    }
+
+
+def test_non_product_metadata_does_not_fill_product_fields():
+    result = product_fetch.parse_product_page(
+        '<meta property="og:title" content="쇼핑몰 홈"><meta property="og:image" content="/logo.jpg">', SHOP
+    )
+    assert result == AnalysisResult()

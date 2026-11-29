@@ -1,4 +1,6 @@
 import json
+import re
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -11,9 +13,16 @@ class JsonLdParser(HTMLParser):
         super().__init__()
         self.blocks = []
         self.parts = None
+        self.meta = defaultdict(list)
 
     def handle_starttag(self, tag, attrs):
-        media_type = dict(attrs).get("type") or ""
+        attrs = dict(attrs)
+        if tag == "meta":
+            key = (attrs.get("property") or attrs.get("name") or "").lower()
+            value = text(attrs.get("content"))
+            if key and value:
+                self.meta[key].append(value)
+        media_type = attrs.get("type") or ""
         if tag == "script" and media_type.split(";")[0].strip().lower() == "application/ld+json":
             self.parts = []
 
@@ -46,7 +55,10 @@ def price_of(offer):
     if offer.get("priceCurrency") != "KRW":
         return None
     field = "lowPrice" if "AggregateOffer" in terms(offer.get("@type")) else "price"
-    raw_price = offer.get(field)
+    return parse_price(offer.get(field))
+
+
+def parse_price(raw_price):
     if not isinstance(raw_price, (int, float, str)) or isinstance(raw_price, bool):
         return None
     try:
@@ -69,6 +81,56 @@ def url_key(value, base_url):
         return None
     # Ignore fragments but preserve query parameters, which can select product variants.
     return (url.netloc.lower(), url.path or "/", url.query)
+
+
+def image_url(value, base_url):
+    if isinstance(value, dict):
+        value = value.get("contentUrl") or value.get("url") or value.get("@id")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        absolute = urljoin(base_url, value.strip())
+        parsed = urlsplit(absolute)
+    except ValueError:
+        return None
+    if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.username is None and parsed.password is None:
+        return absolute
+    return None
+
+
+def page_metadata(meta, base_url, *, has_product):
+    def first(*keys):
+        return next((meta[key][0] for key in keys if meta.get(key)), None)
+
+    page = urlsplit(base_url)
+    ably_goods = page.hostname in {"mobile.a-bly.com", "m.a-bly.com"} and bool(
+        re.fullmatch(r"/goods/[0-9]+/?", page.path)
+    )
+    if not (has_product or ably_goods or first("og:type") == "product" or meta.get("product:price:amount")):
+        return AnalysisResult()
+
+    name = first("og:title", "twitter:title")
+    if ably_goods and name and name.endswith(" - 에이블리"):
+        name = text(name.removesuffix(" - 에이블리"))
+
+    prices = []
+    for namespace in ("product", "og"):
+        amounts = meta.get(f"{namespace}:price:amount", [])
+        currencies = meta.get(f"{namespace}:price:currency", [])
+        if len(currencies) == 1:
+            currencies = currencies * len(amounts)
+        if len(currencies) == len(amounts):
+            prices.extend(price for amount, currency in zip(amounts, currencies)
+                          if currency == "KRW" and (price := parse_price(amount)) is not None)
+
+    images = (value for key in ("og:image:secure_url", "og:image", "og:image:url", "twitter:image")
+              for value in meta.get(key, []))
+    return AnalysisResult(
+        name=name,
+        brand=first("product:brand", "og:brand"),
+        price=min(prices, default=None),
+        image_url=next((url for value in images if (url := image_url(value, base_url))), None),
+    )
 
 
 def parse_product_page(html: str, base_url: str, *, matching_images: tuple[str, ...] | None = None) -> AnalysisResult:
@@ -111,7 +173,7 @@ def parse_product_page(html: str, base_url: str, *, matching_images: tuple[str, 
 
     products = [node for node in nodes if terms(node.get("@type")) & {"Product", "ProductGroup"}]
     if not products:
-        return AnalysisResult()
+        return page_metadata(parser.meta, base_url, has_product=False) if matching_images is None else AnalysisResult()
 
     groups = [node for node in products if "ProductGroup" in terms(node.get("@type")) or node.get("hasVariant")]
     variants = {id(resolve(v)) for group in groups for v in items(group.get("hasVariant"))}
@@ -122,9 +184,7 @@ def parse_product_page(html: str, base_url: str, *, matching_images: tuple[str, 
         eligible = []
         for node in products:
             for image in items(node.get("image")):
-                if isinstance(image, dict):
-                    image = image.get("contentUrl") or image.get("url") or image.get("@id")
-                if url_key(image, base_url) in matches:
+                if url_key(image_url(image, base_url), base_url) in matches:
                     eligible.append(node)
                     break
         if not eligible:
@@ -158,4 +218,16 @@ def parse_product_page(html: str, base_url: str, *, matching_images: tuple[str, 
             prices.append(price)
         if "AggregateOffer" in terms(offer.get("@type")):
             pending.extend(items(offer.get("offers")))
-    return AnalysisResult(name=text(product.get("name")), brand=text(brand), price=min(prices, default=None))
+    metadata = page_metadata(parser.meta, base_url, has_product=True) if matching_images is None else AnalysisResult()
+    if metadata.price is not None:
+        prices.append(metadata.price)
+    product_image = next(
+        (url for value in items(product.get("image")) if (url := image_url(value, base_url))),
+        None,
+    )
+    return AnalysisResult(
+        name=text(product.get("name")) or metadata.name,
+        brand=text(brand) or metadata.brand,
+        price=min(prices, default=None),
+        image_url=product_image or metadata.image_url,
+    )
