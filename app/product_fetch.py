@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from app.product_enrichment import enrich_with_groq, render_product
-from app.product_page import parse_product_page
+from app.product_page import is_musinsa_product_url, parse_product_page
 from app.schemas import AnalysisResult, ApiError
 
 logger = logging.getLogger("uvicorn.error")
@@ -54,7 +54,10 @@ def unavailable(url: str, reason: str):
 
 
 async def complete_link(url: str, result: AnalysisResult) -> AnalysisResult:
-    if all(value is not None for value in (result.name, result.brand, result.price, result.image_url)):
+    musinsa_product = is_musinsa_product_url(url)
+    if not musinsa_product and all(
+        value is not None for value in (result.name, result.brand, result.price, result.image_url)
+    ):
         return result
 
     snapshot = await render_product(url, allowed_hosts())
@@ -70,6 +73,8 @@ async def complete_link(url: str, result: AnalysisResult) -> AnalysisResult:
         price=min(prices, default=None),
         image_url=rendered.image_url or result.image_url,
     )
+    if musinsa_product:
+        return combined
     return await enrich_with_groq(combined, visible)
 
 

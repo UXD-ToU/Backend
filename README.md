@@ -95,3 +95,15 @@ Groq 키 없이 실행하면 브라우저와 HTML 파서로 확인한 필드만 
 브라우저는 기본값으로 꺼져 있으며 Chromium 샌드박스를 지원하는 환경에서 활성화하세요.
 상품 페이지 렌더링에 필요한 스크립트나 API 호스트는 신뢰할 수 있는 공개 호스트에 한해
 `TOU_BROWSER_RESOURCE_HOSTS`에 쉼표로 구분해 추가할 수 있습니다.
+
+### 무신사 상품 링크
+
+`TOU_PRODUCT_HOSTS`에 `www.musinsa.com`을 추가하고 `TOU_BROWSER_RENDER=true`로 실행하면
+`https://www.musinsa.com/products/<상품번호>` 형태의 공개 링크는 일반 HTML에서 상품 정보를
+찾았더라도 Chromium으로 렌더링한 메타데이터를 추가 확인합니다. 상품명·브랜드·대표 이미지는
+렌더링된 값으로 보완하고, 가격은 양쪽에서 확인된 해당 상품의 원화 가격 중 최저가를 반환합니다.
+무신사 링크는 상품 메타데이터를 사용하며 Groq 키가 필요하지 않습니다. 쿠폰이나 회원별 결제가는
+계산하지 않습니다. Chromium에서 메타데이터를 확인할 수 없으면 일반 HTML에서 확인된 값을 사용합니다.
+
+Linux에서 Chromium과 실행에 필요한 시스템 라이브러리를 함께 설치하려면
+`python -m playwright install --with-deps chromium`을 실행하세요.

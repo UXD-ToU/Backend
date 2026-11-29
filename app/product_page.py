@@ -98,6 +98,11 @@ def image_url(value, base_url):
     return None
 
 
+def is_musinsa_product_url(url: str) -> bool:
+    page = urlsplit(url)
+    return page.hostname == "www.musinsa.com" and bool(re.fullmatch(r"/products/[0-9]+/?", page.path))
+
+
 def page_metadata(meta, base_url, *, has_product):
     def first(*keys):
         return next((meta[key][0] for key in keys if meta.get(key)), None)
@@ -106,7 +111,14 @@ def page_metadata(meta, base_url, *, has_product):
     ably_goods = page.hostname in {"mobile.a-bly.com", "m.a-bly.com"} and bool(
         re.fullmatch(r"/goods/[0-9]+/?", page.path)
     )
-    if not (has_product or ably_goods or first("og:type") == "product" or meta.get("product:price:amount")):
+    canonical = url_key(first("og:url"), base_url) if is_musinsa_product_url(base_url) else None
+    musinsa_product = canonical is not None and (
+        canonical[0] == page.hostname and canonical[1].rstrip("/") == page.path.rstrip("/")
+    )
+    if not (
+        has_product or ably_goods or musinsa_product
+        or first("og:type") == "product" or meta.get("product:price:amount")
+    ):
         return AnalysisResult()
 
     name = first("og:title", "twitter:title")

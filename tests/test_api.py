@@ -293,3 +293,43 @@ def test_link_keeps_upstream_error_when_browser_also_fails(client, monkeypatch):
     response = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
     assert response.status_code == 502
     assert response.json()["code"] == "PRODUCT_PAGE_UNAVAILABLE"
+
+
+def test_musinsa_checks_rendered_metadata_even_with_complete_static_result(client, monkeypatch):
+    monkeypatch.setenv("TOU_PRODUCT_HOSTS", "www.musinsa.com")
+    url = "https://www.musinsa.com/products/123?source=share"
+    outbound(monkeypatch, lambda _: product_response(
+        name="재킷", brand={"name": "브랜드"}, image=PHOTO, offers=offer(99000),
+    ))
+
+    async def render(product_url, hosts):
+        assert product_url == url
+        assert hosts == {"www.musinsa.com"}
+        return """
+            <meta property="og:url" content="https://www.musinsa.com/products/123">
+            <meta property="og:title" content="렌더링 상품명">
+            <meta property="og:price:amount" content="79000">
+            <meta property="og:price:currency" content="KRW">
+        """, "쿠폰 59,000원"
+
+    async def reject_enrichment(*args):
+        pytest.fail("Musinsa link prices must come from product metadata")
+
+    monkeypatch.setattr(product_fetch, "render_product", render)
+    monkeypatch.setattr(product_fetch, "enrich_with_groq", reject_enrichment)
+
+    response = client.post("/api/v1/gifts/analyze", json={"url": url})
+    assert response.status_code == 200
+    assert response.json() == {"name": "렌더링 상품명", "brand": "브랜드", "price": 79000, "imageUrl": PHOTO}
+
+
+def test_musinsa_only_uses_generic_open_graph_for_the_requested_product():
+    html = """
+        <meta property="og:url" content="https://www.musinsa.com/products/123">
+        <meta property="og:title" content="재킷">
+        <meta property="og:image" content="https://shop.example/jacket.jpg">
+    """
+    assert product_fetch.parse_product_page(html, "https://www.musinsa.com/products/123?source=share") == (
+        AnalysisResult(name="재킷", image_url="https://shop.example/jacket.jpg")
+    )
+    assert product_fetch.parse_product_page(html, "https://www.musinsa.com/products/456") == AnalysisResult()
