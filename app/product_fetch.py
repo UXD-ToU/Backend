@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app.product_enrichment import enrich_with_groq, render_product
 from app.product_page import parse_product_page
 from app.schemas import AnalysisResult, ApiError
 
@@ -52,10 +53,31 @@ def unavailable(url: str, reason: str):
     return ApiError(502, "PRODUCT_PAGE_UNAVAILABLE", "상품 정보를 불러오지 못했어요. 직접 입력할 수 있어요.")
 
 
+async def complete_link(url: str, result: AnalysisResult) -> AnalysisResult:
+    if all(value is not None for value in (result.name, result.brand, result.price, result.image_url)):
+        return result
+
+    snapshot = await render_product(url, allowed_hosts())
+    if snapshot is None:
+        return result
+
+    html, visible = snapshot
+    rendered = await asyncio.to_thread(parse_product_page, html, url)
+    prices = [price for price in (result.price, rendered.price) if price is not None]
+    combined = AnalysisResult(
+        name=rendered.name or result.name,
+        brand=rendered.brand or result.brand,
+        price=min(prices, default=None),
+        image_url=rendered.image_url or result.image_url,
+    )
+    return await enrich_with_groq(combined, visible)
+
+
 async def analyze_link(
     client: httpx.AsyncClient, url: str, *, matching_images: tuple[str, ...] | None = None
 ) -> AnalysisResult:
     validate_url(url)
+    blocked_status = None
     try:
         for _ in range(4):
             async with client.stream("GET", url) as response:
@@ -71,6 +93,9 @@ async def analyze_link(
                         raise unavailable(previous_url, "redirect target rejected") from exc
                     continue
 
+                if response.status_code == 403 and matching_images is None:
+                    blocked_status = response.status_code
+                    break
                 if not response.is_success:
                     raise unavailable(url, f"upstream HTTP {response.status_code}")
                 content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -82,9 +107,15 @@ async def analyze_link(
                         raise unavailable(url, "HTML exceeds size limit")
                     body.extend(chunk)
                 html = body.decode(response.encoding or "utf-8", errors="replace")
-                return await asyncio.to_thread(parse_product_page, html, url, matching_images=matching_images)
+            result = await asyncio.to_thread(parse_product_page, html, url, matching_images=matching_images)
+            return result if matching_images is not None else await complete_link(url, result)
     except httpx.TimeoutException as exc:
         raise TimeoutError from exc
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         raise unavailable(url, type(exc).__name__) from exc
+    if blocked_status is not None:
+        result = await complete_link(url, AnalysisResult())
+        if result.name:
+            return result
+        raise unavailable(url, f"upstream HTTP {blocked_status}")
     raise unavailable(url, "redirect limit exceeded")

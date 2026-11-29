@@ -4,3 +4,4 @@ python-multipart>=0.0.22,<1
 Pillow>=12.1,<13
 httpx>=0.28,<1
 google-cloud-vision>=3.10,<4
+playwright>=1.51,<2
