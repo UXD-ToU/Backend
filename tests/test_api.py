@@ -251,3 +251,51 @@ def test_non_product_metadata_does_not_fill_product_fields():
         '<meta property="og:title" content="쇼핑몰 홈"><meta property="og:image" content="/logo.jpg">', SHOP
     )
     assert result == AnalysisResult()
+
+
+def test_link_uses_rendered_metadata_and_grounded_groq_prices(client, monkeypatch):
+    from app import product_enrichment
+
+    outbound(monkeypatch, lambda _: httpx.Response(403))
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+
+    async def render(url, hosts):
+        assert url == SHOP
+        assert hosts == {"shop.example"}
+        return (
+            page({"@type": "Product", "name": "향수", "image": PHOTO}),
+            "브랜드A 향수 99,000원 79,000원",
+        )
+
+    def groq_response(request):
+        assert request.url.host == "api.groq.com"
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert "79,000원" in request.content.decode()
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+            "name": "다른 상품",
+            "brand": "브랜드A",
+            "prices": ["99,000원", "79,000원", "9,000원", "1,000원"],
+        })}}]})
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(product_fetch, "render_product", render)
+    monkeypatch.setattr(product_enrichment, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: async_client(transport=httpx.MockTransport(groq_response), **kwargs),
+        HTTPError=httpx.HTTPError,
+    ))
+
+    response = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert response.status_code == 200
+    assert response.json() == {"name": "향수", "brand": "브랜드A", "price": 79000, "imageUrl": PHOTO}
+
+
+def test_link_keeps_upstream_error_when_browser_also_fails(client, monkeypatch):
+    outbound(monkeypatch, lambda _: httpx.Response(403))
+
+    async def render(url, hosts):
+        return None
+
+    monkeypatch.setattr(product_fetch, "render_product", render)
+    response = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert response.status_code == 502
+    assert response.json()["code"] == "PRODUCT_PAGE_UNAVAILABLE"

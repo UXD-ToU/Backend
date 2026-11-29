@@ -45,7 +45,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 
 대표 이미지와 상품명은 JSON-LD에서 우선 찾고, 링크 요청에서는 공개 Open Graph 태그로 보완합니다. 에이블리 상품 링크도 메타태그에서 확인한 값만 반환합니다.
 
-가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. 링크 요청에서는 원화 `product:price:amount` 메타태그의 가격도 비교합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
+가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. 링크 요청에서는 원화 `product:price:amount` 메타태그의 가격도 비교합니다. 브라우저 렌더링을 활성화하면 렌더링된 상품 메타데이터도 확인합니다.
 
 사진 요청에서는 Vision의 전체 일치 이미지가 있는 허용된 페이지를 최대 3개 조회합니다. 상품의 구조화된 이미지와 일치하고 상품명을 확인한 경우에만 해당 정보를 반환합니다.
 
@@ -66,3 +66,29 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 ```
 
 테스트에서는 Vision과 쇼핑몰 응답을 모의하므로 Google Cloud 인증이나 결제 없이 실행할 수 있습니다.
+
+### 링크에 상품 정보가 부족할 때
+
+Playwright의 Chromium으로 상품 페이지를 열어 자바스크립트가 렌더링한 HTML을 한 번 더 읽습니다.
+일반 HTML 조회가 403을 반환하면 Chromium에서도 같은 페이지를 조회합니다. 브라우저 요청도 거부되면
+기존 오류를 반환합니다. 브라우저에서 읽을 수 있는 공개 페이지의 텍스트로 Groq가 누락된 상품명,
+브랜드, 원화 가격을 보완합니다. 대표 이미지는 HTML의 상품 메타데이터에서 가져옵니다.
+
+Windows PowerShell에서 서버를 실행하는 터미널에 입력하세요.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
+$env:TOU_PRODUCT_HOSTS = 'mobile.a-bly.com,m.a-bly.com,www.musinsa.com'
+$env:TOU_BROWSER_RENDER = 'true'
+$groqSecret = Read-Host 'Groq API 키' -AsSecureString
+$env:GROQ_API_KEY = [System.Net.NetworkCredential]::new('', $groqSecret).Password
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+Groq 기본 모델은
+`llama-3.3-70b-versatile`이며 `TOU_GROQ_MODEL`로 변경할 수 있습니다.
+Groq 키 없이 실행하면 브라우저와 HTML 파서로 확인한 필드만 반환합니다.
+브라우저는 기본값으로 꺼져 있으며 Chromium 샌드박스를 지원하는 환경에서 활성화하세요.
+상품 페이지 렌더링에 필요한 스크립트나 API 호스트는 신뢰할 수 있는 공개 호스트에 한해
+`TOU_BROWSER_RESOURCE_HOSTS`에 쉼표로 구분해 추가할 수 있습니다.
