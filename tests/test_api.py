@@ -6,13 +6,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from google.cloud import vision
 from PIL import Image
 
 from app import analysis, product_fetch
 from app.main import MAX_IMAGE_BYTES, app
 from app.schemas import AnalysisResult
-from app.vision import ProductCandidate, exact_image_candidates
 
 SHOP = "https://shop.example/item"
 PHOTO = "https://shop.example/images/perfume.jpg"
@@ -99,32 +97,55 @@ def test_rejects_multiple_images(client):
     assert result.json()["code"] == "INVALID_IMAGE"
 
 
-def test_photo_uses_exact_product_image_only(client, monkeypatch):
-    async def search(data):
-        assert data == jpeg()
-        return [ProductCandidate("https://other.example/item", (PHOTO,)), ProductCandidate(SHOP, (PHOTO,))]
+def test_photo_upload_uses_groq_and_returns_visible_lowest_price(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
 
-    monkeypatch.setattr(analysis, "exact_image_candidates", search)
-    outbound(monkeypatch, lambda _: httpx.Response(
-        200, text=page(
-            {"@type": "Product", "name": "추천 상품", "image": "/other.jpg"},
-            {"@type": "Product", "name": "일치 상품", "image": "/images/perfume.jpg", "offers": offer(109000)},
-        ), headers={"Content-Type": "text/html"},
-    ))
-    result = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
-    assert result.status_code == 200
-    assert result.json() == {"name": "일치 상품", "brand": None, "price": 109000, "imageUrl": PHOTO}
+    def groq(request):
+        assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer test-key"
+        payload = json.loads(request.content)
+        assert payload["model"] == "qwen/qwen3.8-27b"
+        assert payload["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
+            "name": "미스 디올", "brand": "디올", "visible_prices": ["₩99,000", "79,000원", "1000"],
+        })}}]})
 
-
-def test_no_confirmed_match_returns_nulls(client, monkeypatch):
-    async def search(_data):
-        return [ProductCandidate(SHOP, (PHOTO,))]
-
-    monkeypatch.setattr(analysis, "exact_image_candidates", search)
-    outbound(monkeypatch, lambda _: product_response(name="다른 상품", image="/other.jpg", offers=offer(109000)))
+    with_groq_transport(monkeypatch, groq)
     response = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
     assert response.status_code == 200
-    assert response.json() == AnalysisResult().model_dump(by_alias=True)
+    assert response.json() == {"name": "미스 디올", "brand": "디올", "price": 79000, "imageUrl": None}
+
+
+def with_groq_transport(monkeypatch, handler):
+    from app import photo_analysis
+
+    class GroqClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(photo_analysis, "httpx", SimpleNamespace(
+        AsyncClient=GroqClient, TimeoutException=httpx.TimeoutException,
+        HTTPStatusError=httpx.HTTPStatusError, RequestError=httpx.RequestError,
+    ))
+
+
+def test_photo_without_visible_price_leaves_it_empty(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    with_groq_transport(monkeypatch, lambda _: httpx.Response(
+        200, json={"choices": [{"message": {"content": '{"name":"향수","visible_prices":[]}'}}]},
+    ))
+    response = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
+    assert response.status_code == 200
+    assert response.json() == {"name": "향수", "brand": None, "price": None, "imageUrl": None}
+
+
+@pytest.mark.parametrize("key,expected_status", [("", 503), ("test-key", 502)])
+def test_photo_analysis_can_fail_cleanly(client, monkeypatch, key, expected_status):
+    monkeypatch.setenv("GROQ_API_KEY", key)
+    with_groq_transport(monkeypatch, lambda _: httpx.Response(429))
+    response = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
+    assert response.status_code == expected_status
+    assert response.json()["code"] == "ANALYSIS_FAILED"
 
 
 def test_blocks_redirect_to_unapproved_host(client, monkeypatch):
@@ -154,33 +175,6 @@ def test_analysis_deadline(client, monkeypatch):
     result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
     assert result.status_code == 504
     assert result.json()["code"] == "ANALYSIS_TIMEOUT"
-
-
-def test_vision_adapter_uses_one_web_detection_request(monkeypatch):
-    async def close():
-        pass
-
-    class VisionClient:
-        transport = SimpleNamespace(close=close)
-
-        def __init__(self, *, credentials):
-            assert credentials == "adc"
-
-        async def batch_annotate_images(self, *, requests, retry, timeout):
-            assert retry is None
-            assert timeout == 15
-            assert len(requests) == 1
-            assert requests[0].features[0].type_ == vision.Feature.Type.WEB_DETECTION
-            return vision.BatchAnnotateImagesResponse(responses=[
-                vision.AnnotateImageResponse(web_detection={"pages_with_matching_images": [
-                    {"url": SHOP, "full_matching_images": [{"url": PHOTO}]},
-                    {"url": SHOP + "/other", "partial_matching_images": [{"url": PHOTO}]},
-                ]}),
-            ])
-
-    monkeypatch.setattr("app.vision.google.auth.default", lambda **_: ("adc", None))
-    monkeypatch.setattr("app.vision.vision.ImageAnnotatorAsyncClient", VisionClient)
-    assert asyncio.run(exact_image_candidates(jpeg())) == [ProductCandidate(SHOP, (PHOTO,))]
 
 
 def test_product_group_compares_aggregate_and_variant_prices():

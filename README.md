@@ -1,6 +1,6 @@
 # To.U Backend
 
-대표 사진이나 상품 링크로 상품 정보를 분석하는 FastAPI 서버입니다. 사진은 Google Cloud Vision Web Detection으로 검색합니다. 서버는 사진과 분석 결과를 영구 저장하지 않습니다. 로그인, 데이터베이스, Swagger UI 없이 실행됩니다.
+대표 사진이나 상품 링크로 상품 정보를 분석하는 FastAPI 서버입니다. 사진은 Groq의 이미지 모델로 분석합니다. 서버는 사진과 분석 결과를 영구 저장하지 않습니다. 로그인, 데이터베이스, Swagger UI 없이 실행됩니다.
 
 ## 로컬 실행
 
@@ -15,15 +15,17 @@ $env:TOU_PRODUCT_HOSTS = "mobile.a-bly.com,m.a-bly.com"
 
 macOS와 Linux에서는 `./.venv/bin/python`을 사용합니다.
 
-- `TOU_PRODUCT_HOSTS`에는 실제 이용할 쇼핑몰의 신뢰할 수 있는 공개 호스트를 쉼표로 구분해 설정합니다. 기본값은 빈 목록입니다. 설정은 직접 받은 링크와 Vision에서 찾은 페이지에 적용되며, 리디렉션 대상도 검사합니다.
+- `TOU_PRODUCT_HOSTS`에는 실제 이용할 쇼핑몰의 신뢰할 수 있는 공개 호스트를 쉼표로 구분해 설정합니다. 기본값은 빈 목록입니다. 상품 링크와 리디렉션 대상에 적용됩니다.
 - 회사나 학교 네트워크에서 이미 설정된 HTTP(S) 프록시를 사용해야 한다면 `TOU_USE_ENV_PROXY=true`를 설정하고 서버를 재시작합니다. 기본값은 직접 연결입니다. 이 옵션을 켜면 HTTPX가 표준 프록시 환경변수와 환경의 인증서 설정을 읽습니다.
 - 쇼핑몰 조회가 `502`로 실패하면 서버 로그의 `Product page fetch failed`에서 연결 실패 유형, 외부 HTTP 상태 또는 리디렉션 관련 사유를 확인할 수 있습니다.
 - `TOU_CORS_ORIGINS`는 필요한 브라우저 출처를 쉼표로 구분해 지정합니다. 기본값은 `http://localhost:5173,http://127.0.0.1:5173`입니다.
-- 사진 분석을 사용하려면 Google Cloud 프로젝트에서 Vision API와 결제를 활성화하고 ADC를 설정합니다. 로컬에서는 Google Cloud CLI로 아래 명령을 실행하고 서버를 시작합니다. [ADC 설정](https://cloud.google.com/docs/authentication/set-up-adc-local-dev-environment)
+- 사진 분석을 사용하려면 서버 실행 전에 `GROQ_API_KEY`를 설정합니다. [Groq 콘솔](https://console.groq.com/keys)
+- 이미지 분석 기본 모델은 `qwen/qwen3.8-27b`이며 `TOU_GROQ_VISION_MODEL`로 변경할 수 있습니다.
 
 ```powershell
-gcloud auth application-default login
-gcloud auth application-default set-quota-project YOUR_PROJECT_ID
+$groqSecret = Read-Host 'Groq API 키' -AsSecureString
+$env:GROQ_API_KEY = [System.Net.NetworkCredential]::new('', $groqSecret).Password
+conda run --no-capture-output -n tou-backend python -m uvicorn app.main:app
 ```
 
 ## API
@@ -47,7 +49,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 
 가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. 링크 요청에서는 원화 `product:price:amount` 메타태그의 가격도 비교합니다. 브라우저 렌더링을 활성화하면 렌더링된 상품 메타데이터도 확인합니다.
 
-사진 요청에서는 Vision의 전체 일치 이미지가 있는 허용된 페이지를 최대 3개 조회합니다. 상품의 구조화된 이미지와 일치하고 상품명을 확인한 경우에만 해당 정보를 반환합니다.
+사진 요청은 Groq에 대표 사진 한 장을 전달합니다. 모델이 사진에서 식별한 상품명과 브랜드를 반환하며, 가격은 사진 속 해당 상품의 원화 가격 중 최저가를 사용합니다. 웹 상품 검색은 수행하지 않으며 `imageUrl`은 `null`입니다.
 
 오류 응답의 형태는 `{"code":"INVALID_URL","message":"상품 링크를 다시 확인해 주세요."}`입니다.
 
@@ -55,9 +57,10 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 | --- | --- |
 | 400 | `INVALID_URL`, `INVALID_IMAGE`, `INVALID_REQUEST` |
 | 502 | `PRODUCT_PAGE_UNAVAILABLE`, `ANALYSIS_FAILED` |
+| 503 | `ANALYSIS_FAILED` (Groq 키 미설정) |
 | 504 | `ANALYSIS_TIMEOUT` |
 
-페이지 조회와 Vision을 포함한 분석 전체에 15초 제한을 적용합니다.
+페이지 조회와 Groq를 포함한 분석 전체에 15초 제한을 적용합니다.
 
 ## 테스트
 
@@ -65,7 +68,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-테스트에서는 Vision과 쇼핑몰 응답을 모의하므로 Google Cloud 인증이나 결제 없이 실행할 수 있습니다.
+테스트에서는 Groq와 쇼핑몰 응답을 모의하므로 외부 API 키 없이 실행할 수 있습니다.
 
 ### 링크에 상품 정보가 부족할 때
 
