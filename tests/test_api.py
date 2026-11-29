@@ -1,0 +1,197 @@
+import asyncio
+import json
+from io import BytesIO
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from google.cloud import vision
+from PIL import Image
+
+from app import analysis, product_fetch
+from app.main import MAX_IMAGE_BYTES, app
+from app.schemas import AnalysisResult
+from app.vision import ProductCandidate, exact_image_candidates
+
+SHOP = "https://shop.example/item"
+PHOTO = "https://shop.example/images/perfume.jpg"
+
+
+def page(*products):
+    return '<script type="application/ld+json">' + json.dumps(list(products)) + "</script>"
+
+
+def offer(price, availability="InStock"):
+    return {"@type": "Offer", "price": price, "availability": availability, "priceCurrency": "KRW"}
+
+
+def jpeg():
+    output = BytesIO()
+    Image.new("RGB", (32, 32), "white").save(output, "JPEG")
+    return output.getvalue()
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("TOU_PRODUCT_HOSTS", "shop.example")
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def outbound(monkeypatch, handler):
+    # Limit the mock to the outbound client used by the analysis service.
+    class OutboundClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(analysis, "httpx", SimpleNamespace(AsyncClient=OutboundClient))
+
+
+def product_response(**data):
+    return httpx.Response(200, text=page({"@type": "Product", **data}), headers={"Content-Type": "text/html"})
+
+
+def test_health_and_disabled_docs(client):
+    assert client.get("/health").json() == {"status": "ok"}
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
+def test_link_returns_lowest_in_stock_offer(client, monkeypatch):
+    outbound(monkeypatch, lambda _: product_response(
+        name="향수", brand={"name": "브랜드"},
+        offers=[offer(79000, "OutOfStock"), offer(109000), offer(129000)],
+    ))
+    result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert result.status_code == 200
+    assert result.json() == {"name": "향수", "brand": "브랜드", "price": 109000}
+
+
+@pytest.mark.parametrize("url", [None, "", "file:///etc/passwd", "http://127.0.0.1/", "https://other.example/", "https://shop.example:81/"])
+def test_rejects_unsupported_urls(client, url):
+    result = client.post("/api/v1/gifts/analyze", json={"url": url})
+    assert result.status_code == 400
+    assert result.json()["code"] == "INVALID_URL"
+
+
+def test_malformed_json_and_multipart(client):
+    endpoint = "/api/v1/gifts/analyze"
+    result = client.post(endpoint, content=b"{", headers={"Content-Type": "application/json"})
+    assert result.status_code == 400
+    assert result.json()["code"] == "INVALID_REQUEST"
+    result = client.post(endpoint, content=b"invalid", headers={"Content-Type": "multipart/form-data; boundary=abc"})
+    assert result.status_code == 400
+    assert result.json()["code"] == "INVALID_IMAGE"
+
+
+@pytest.mark.parametrize("content,mime", [(b"broken", "image/jpeg"), (jpeg(), "image/png"), (b"x" * (MAX_IMAGE_BYTES + 1), "image/jpeg")])
+def test_rejects_invalid_images(client, content, mime):
+    result = client.post("/api/v1/gifts/analyze", files={"image": ("image", content, mime)})
+    assert result.status_code == 400
+    assert result.json()["code"] == "INVALID_IMAGE"
+
+
+def test_rejects_multiple_images(client):
+    payload = [("image", ("one.jpg", jpeg(), "image/jpeg")), ("image", ("two.jpg", jpeg(), "image/jpeg"))]
+    result = client.post("/api/v1/gifts/analyze", files=payload)
+    assert result.status_code == 400
+    assert result.json()["code"] == "INVALID_IMAGE"
+
+
+def test_photo_uses_exact_product_image_only(client, monkeypatch):
+    async def search(data):
+        assert data == jpeg()
+        return [ProductCandidate("https://other.example/item", (PHOTO,)), ProductCandidate(SHOP, (PHOTO,))]
+
+    monkeypatch.setattr(analysis, "exact_image_candidates", search)
+    outbound(monkeypatch, lambda _: httpx.Response(
+        200, text=page(
+            {"@type": "Product", "name": "추천 상품", "image": "/other.jpg"},
+            {"@type": "Product", "name": "일치 상품", "image": "/images/perfume.jpg", "offers": offer(109000)},
+        ), headers={"Content-Type": "text/html"},
+    ))
+    result = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
+    assert result.status_code == 200
+    assert result.json() == {"name": "일치 상품", "brand": None, "price": 109000}
+
+
+def test_no_confirmed_match_returns_nulls(client, monkeypatch):
+    async def search(_data):
+        return [ProductCandidate(SHOP, (PHOTO,))]
+
+    monkeypatch.setattr(analysis, "exact_image_candidates", search)
+    outbound(monkeypatch, lambda _: product_response(name="다른 상품", image="/other.jpg", offers=offer(109000)))
+    response = client.post("/api/v1/gifts/analyze", files={"image": ("image.jpg", jpeg(), "image/jpeg")})
+    assert response.status_code == 200
+    assert response.json() == AnalysisResult().model_dump()
+
+
+def test_blocks_redirect_to_unapproved_host(client, monkeypatch):
+    def handler(request):
+        assert request.url.host == "shop.example"
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1/"})
+
+    outbound(monkeypatch, handler)
+    result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert result.status_code == 502
+    assert result.json()["code"] == "PRODUCT_PAGE_UNAVAILABLE"
+
+
+def test_upstream_failure(client, monkeypatch):
+    outbound(monkeypatch, lambda _: httpx.Response(503))
+    result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert result.status_code == 502
+    assert result.json()["code"] == "PRODUCT_PAGE_UNAVAILABLE"
+
+
+def test_analysis_deadline(client, monkeypatch):
+    async def slow(*_args):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(analysis, "ANALYSIS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(analysis, "analyze_link", slow)
+    result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
+    assert result.status_code == 504
+    assert result.json()["code"] == "ANALYSIS_TIMEOUT"
+
+
+def test_vision_adapter_uses_one_web_detection_request(monkeypatch):
+    async def close():
+        pass
+
+    class VisionClient:
+        transport = SimpleNamespace(close=close)
+
+        def __init__(self, *, credentials):
+            assert credentials == "adc"
+
+        async def batch_annotate_images(self, *, requests, retry, timeout):
+            assert retry is None
+            assert timeout == 15
+            assert len(requests) == 1
+            assert requests[0].features[0].type_ == vision.Feature.Type.WEB_DETECTION
+            return vision.BatchAnnotateImagesResponse(responses=[
+                vision.AnnotateImageResponse(web_detection={"pages_with_matching_images": [
+                    {"url": SHOP, "full_matching_images": [{"url": PHOTO}]},
+                    {"url": SHOP + "/other", "partial_matching_images": [{"url": PHOTO}]},
+                ]}),
+            ])
+
+    monkeypatch.setattr("app.vision.google.auth.default", lambda **_: ("adc", None))
+    monkeypatch.setattr("app.vision.vision.ImageAnnotatorAsyncClient", VisionClient)
+    assert asyncio.run(exact_image_candidates(jpeg())) == [ProductCandidate(SHOP, (PHOTO,))]
+
+
+def test_product_group_ignores_preorder_aggregate_and_unknown_stock():
+    html = page({
+        "@type": "ProductGroup", "name": "옵션 상품",
+        "offers": {"@type": "AggregateOffer", "lowPrice": "1", "priceCurrency": "KRW"},
+        "hasVariant": [
+            {"@type": "Product", "offers": offer(10000, "PreOrder")},
+            {"@type": "Product", "offers": offer(20000, None)},
+            {"@type": "Product", "offers": offer(26000, "https://schema.org/LimitedAvailability")},
+            {"@type": "Product", "offers": offer(30000)},
+        ],
+    })
+    assert product_fetch.parse_product_page(html, SHOP).price == 26000
