@@ -1,1 +1,64 @@
-# Backend
+# To.U Backend
+
+대표 사진이나 상품 링크로 상품 정보를 분석하는 FastAPI 서버입니다. 사진은 Google Cloud Vision Web Detection으로 검색합니다. 서버는 사진과 분석 결과를 영구 저장하지 않습니다. 로그인, 데이터베이스, Swagger UI 없이 실행됩니다.
+
+## 로컬 실행
+
+Python 3.11 이상이 필요합니다.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+$env:TOU_PRODUCT_HOSTS = "www.example.com,shop.example.org"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+macOS와 Linux에서는 `./.venv/bin/python`을 사용합니다.
+
+- `TOU_PRODUCT_HOSTS`에는 실제 이용할 쇼핑몰의 신뢰할 수 있는 공개 호스트를 쉼표로 구분해 설정합니다. 기본값은 빈 목록입니다. 설정은 직접 받은 링크와 Vision에서 찾은 페이지에 적용되며, 리디렉션 대상도 검사합니다.
+- `TOU_CORS_ORIGINS`는 필요한 브라우저 출처를 쉼표로 구분해 지정합니다. 기본값은 `http://localhost:5173,http://127.0.0.1:5173`입니다.
+- 사진 분석을 사용하려면 Google Cloud 프로젝트에서 Vision API와 결제를 활성화하고 ADC를 설정합니다. 로컬에서는 Google Cloud CLI로 아래 명령을 실행하고 서버를 시작합니다. [ADC 설정](https://cloud.google.com/docs/authentication/set-up-adc-local-dev-environment)
+
+```powershell
+gcloud auth application-default login
+gcloud auth application-default set-quota-project YOUR_PROJECT_ID
+```
+
+## API
+
+`GET /health`는 `{"status":"ok"}`를 반환합니다.
+
+`POST /api/v1/gifts/analyze`는 다음 두 가지 요청을 지원합니다.
+
+| 콘텐츠 유형 | 입력 |
+| --- | --- |
+| `multipart/form-data` | `image` 필드에 대표 사진 1장. JPEG·PNG·WebP, 최대 3,000,000바이트 |
+| `application/json` | `{"url":"https://www.example.com/product"}` |
+
+`200`은 항상 `name`, `brand`, `price`를 포함합니다. 확인하지 못한 필드는 `null`입니다.
+
+```json
+{"name":"상품명","brand":"브랜드","price":109000}
+```
+
+가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **구매 가능한 옵션의 원화 가격 중 최저가**를 사용합니다. 재고와 가격이 확인되는 옵션만 계산에 포함합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
+
+사진 요청에서는 Vision의 전체 일치 이미지가 있는 허용된 페이지를 최대 3개 조회합니다. 상품의 구조화된 이미지와 일치하고 상품명을 확인한 경우에만 해당 정보를 반환합니다.
+
+오류 응답의 형태는 `{"code":"INVALID_URL","message":"상품 링크를 다시 확인해 주세요."}`입니다.
+
+| HTTP | 코드 |
+| --- | --- |
+| 400 | `INVALID_URL`, `INVALID_IMAGE`, `INVALID_REQUEST` |
+| 502 | `PRODUCT_PAGE_UNAVAILABLE`, `ANALYSIS_FAILED` |
+| 504 | `ANALYSIS_TIMEOUT` |
+
+페이지 조회와 Vision을 포함한 분석 전체에 15초 제한을 적용합니다.
+
+## 테스트
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+테스트에서는 Vision과 쇼핑몰 응답을 모의하므로 Google Cloud 인증이나 결제 없이 실행할 수 있습니다.
