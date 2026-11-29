@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 import httpx
 
@@ -14,7 +15,7 @@ async def analyze(source: str | bytes) -> AnalysisResult:
         async with asyncio.timeout(ANALYSIS_TIMEOUT_SECONDS):
             async with httpx.AsyncClient(
                 follow_redirects=False,
-                trust_env=False,
+                trust_env=os.getenv("TOU_USE_ENV_PROXY", "").strip().lower() == "true",
                 timeout=ANALYSIS_TIMEOUT_SECONDS,
                 headers={"Accept": "text/html,application/xhtml+xml", "Accept-Encoding": "identity"},
             ) as client:
