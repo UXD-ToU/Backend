@@ -16,6 +16,8 @@ $env:TOU_PRODUCT_HOSTS = "mobile.a-bly.com,m.a-bly.com"
 macOS와 Linux에서는 `./.venv/bin/python`을 사용합니다.
 
 - `TOU_PRODUCT_HOSTS`에는 실제 이용할 쇼핑몰의 신뢰할 수 있는 공개 호스트를 쉼표로 구분해 설정합니다. 기본값은 빈 목록입니다. 설정은 직접 받은 링크와 Vision에서 찾은 페이지에 적용되며, 리디렉션 대상도 검사합니다.
+- 회사나 학교 네트워크에서 이미 설정된 HTTP(S) 프록시를 사용해야 한다면 `TOU_USE_ENV_PROXY=true`를 설정하고 서버를 재시작합니다. 기본값은 직접 연결입니다. 이 옵션을 켜면 HTTPX가 표준 프록시 환경변수와 환경의 인증서 설정을 읽습니다.
+- 쇼핑몰 조회가 `502`로 실패하면 서버 로그의 `Product page fetch failed`에서 연결 실패 유형, 외부 HTTP 상태 또는 리디렉션 관련 사유를 확인할 수 있습니다.
 - `TOU_CORS_ORIGINS`는 필요한 브라우저 출처를 쉼표로 구분해 지정합니다. 기본값은 `http://localhost:5173,http://127.0.0.1:5173`입니다.
 - 사진 분석을 사용하려면 Google Cloud 프로젝트에서 Vision API와 결제를 활성화하고 ADC를 설정합니다. 로컬에서는 Google Cloud CLI로 아래 명령을 실행하고 서버를 시작합니다. [ADC 설정](https://cloud.google.com/docs/authentication/set-up-adc-local-dev-environment)
 
