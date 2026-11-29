@@ -45,9 +45,8 @@ def terms(value):
 def price_of(offer):
     if offer.get("priceCurrency") != "KRW":
         return None
-    if not terms(offer.get("availability")) & {"InStock", "LimitedAvailability", "OnlineOnly"}:
-        return None
-    raw_price = offer.get("price")
+    field = "lowPrice" if "AggregateOffer" in terms(offer.get("@type")) else "price"
+    raw_price = offer.get(field)
     if not isinstance(raw_price, (int, float, str)) or isinstance(raw_price, bool):
         return None
     try:
@@ -146,15 +145,17 @@ def parse_product_page(html: str, base_url: str, *, matching_images: tuple[str, 
         brand = resolve(brand).get("name")
     variants = [resolve(v) for v in items(product.get("hasVariant"))]
     variants = [v for v in variants if v]
-    # When variants are present, their offers carry the per-option price and stock.
-    priced_products = variants or [product]
     prices = []
-    for node in priced_products:
-        for value in items(node.get("offers")):
-            offer = resolve(value)
-            if "AggregateOffer" in terms(offer.get("@type")):
-                continue
-            price = price_of(offer)
-            if price is not None:
-                prices.append(price)
+    pending = [value for node in [product, *variants] for value in items(node.get("offers"))]
+    visited = set()
+    while pending:
+        offer = resolve(pending.pop())
+        if not offer or id(offer) in visited:
+            continue
+        visited.add(id(offer))
+        price = price_of(offer)
+        if price is not None:
+            prices.append(price)
+        if "AggregateOffer" in terms(offer.get("@type")):
+            pending.extend(items(offer.get("offers")))
     return AnalysisResult(name=text(product.get("name")), brand=text(brand), price=min(prices, default=None))
