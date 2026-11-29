@@ -9,7 +9,7 @@ Python 3.11 이상이 필요합니다.
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-$env:TOU_PRODUCT_HOSTS = "www.example.com,shop.example.org"
+$env:TOU_PRODUCT_HOSTS = "mobile.a-bly.com,m.a-bly.com"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
@@ -35,13 +35,15 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 | `multipart/form-data` | `image` 필드에 대표 사진 1장. JPEG·PNG·WebP, 최대 3,000,000바이트 |
 | `application/json` | `{"url":"https://www.example.com/product"}` |
 
-`200`은 항상 `name`, `brand`, `price`를 포함합니다. 확인하지 못한 필드는 `null`입니다.
+`200`은 항상 `name`, `brand`, `price`, `imageUrl`을 포함합니다. 확인하지 못한 필드는 `null`입니다.
 
 ```json
-{"name":"상품명","brand":"브랜드","price":109000}
+{"name":"상품명","brand":"브랜드","price":109000,"imageUrl":"https://shop.example.org/photo.jpg"}
 ```
 
-가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
+대표 이미지와 상품명은 JSON-LD에서 우선 찾고, 링크 요청에서는 공개 Open Graph 태그로 보완합니다. 에이블리 상품 링크도 메타태그에서 확인한 값만 반환합니다.
+
+가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. 링크 요청에서는 원화 `product:price:amount` 메타태그의 가격도 비교합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
 
 사진 요청에서는 Vision의 전체 일치 이미지가 있는 허용된 페이지를 최대 3개 조회합니다. 상품의 구조화된 이미지와 일치하고 상품명을 확인한 경우에만 해당 정보를 반환합니다.
 

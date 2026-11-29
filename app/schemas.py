@@ -1,10 +1,11 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AnalysisResult(BaseModel):
     name: str | None = None
     brand: str | None = None
     price: int | None = None
+    image_url: str | None = Field(default=None, serialization_alias="imageUrl")
 
 
 class ApiError(Exception):
