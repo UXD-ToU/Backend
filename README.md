@@ -41,7 +41,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 {"name":"상품명","brand":"브랜드","price":109000}
 ```
 
-가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **구매 가능한 옵션의 원화 가격 중 최저가**를 사용합니다. 재고와 가격이 확인되는 옵션만 계산에 포함합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
+가격은 페이지의 JSON-LD `Product` 또는 `ProductGroup`에서 **해당 상품의 확인된 원화 가격 중 최저가**를 사용합니다. 재고 유무와 관계없이 상품과 옵션의 가격을 비교하며, `AggregateOffer.lowPrice`도 포함합니다. JavaScript 실행 후에만 나오는 옵션 정보는 현재 HTML 파서에서 확인할 수 없습니다.
 
 사진 요청에서는 Vision의 전체 일치 이미지가 있는 허용된 페이지를 최대 3개 조회합니다. 상품의 구조화된 이미지와 일치하고 상품명을 확인한 경우에만 해당 정보를 반환합니다.
 

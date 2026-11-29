@@ -58,14 +58,14 @@ def test_health_and_disabled_docs(client):
         assert client.get(path).status_code == 404
 
 
-def test_link_returns_lowest_in_stock_offer(client, monkeypatch):
+def test_link_returns_lowest_price_regardless_of_stock(client, monkeypatch):
     outbound(monkeypatch, lambda _: product_response(
         name="향수", brand={"name": "브랜드"},
         offers=[offer(79000, "OutOfStock"), offer(109000), offer(129000)],
     ))
     result = client.post("/api/v1/gifts/analyze", json={"url": SHOP})
     assert result.status_code == 200
-    assert result.json() == {"name": "향수", "brand": "브랜드", "price": 109000}
+    assert result.json() == {"name": "향수", "brand": "브랜드", "price": 79000}
 
 
 @pytest.mark.parametrize("url", [None, "", "file:///etc/passwd", "http://127.0.0.1/", "https://other.example/", "https://shop.example:81/"])
@@ -183,15 +183,32 @@ def test_vision_adapter_uses_one_web_detection_request(monkeypatch):
     assert asyncio.run(exact_image_candidates(jpeg())) == [ProductCandidate(SHOP, (PHOTO,))]
 
 
-def test_product_group_ignores_preorder_aggregate_and_unknown_stock():
+def test_product_group_compares_aggregate_and_variant_prices():
     html = page({
         "@type": "ProductGroup", "name": "옵션 상품",
-        "offers": {"@type": "AggregateOffer", "lowPrice": "1", "priceCurrency": "KRW"},
+        "offers": {"@type": "AggregateOffer", "lowPrice": "26000", "priceCurrency": "KRW"},
         "hasVariant": [
-            {"@type": "Product", "offers": offer(10000, "PreOrder")},
             {"@type": "Product", "offers": offer(20000, None)},
-            {"@type": "Product", "offers": offer(26000, "https://schema.org/LimitedAvailability")},
             {"@type": "Product", "offers": offer(30000)},
         ],
     })
-    assert product_fetch.parse_product_page(html, SHOP).price == 26000
+    assert product_fetch.parse_product_page(html, SHOP).price == 20000
+
+
+def test_aggregate_offer_can_supply_price_without_stock():
+    html = page({
+        "@type": "Product", "name": "상품",
+        "offers": {"@type": "AggregateOffer", "lowPrice": "69900", "highPrice": "133400", "priceCurrency": "KRW"},
+    })
+    assert product_fetch.parse_product_page(html, SHOP).price == 69900
+
+
+def test_reads_nested_prices_from_the_selected_product_only():
+    html = page(
+        {
+            "@type": "Product", "url": SHOP, "name": "대상 상품",
+            "offers": {"@type": "AggregateOffer", "offers": [offer(69900, None), offer(79900)]},
+        },
+        {"@type": "Product", "url": SHOP + "/related", "offers": offer(1000)},
+    )
+    assert product_fetch.parse_product_page(html, SHOP).price == 69900
