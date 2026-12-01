@@ -80,3 +80,24 @@ def test_no_retry_on_quota_error(monkeypatch):
         asyncio.run(snowchat.analyze_snowchat_link(URL))
     assert error.value.status == 503
     assert calls == ["/exa/contents/", "/chat/completions/"]
+
+
+def test_link_returns_exa_image(monkeypatch):
+    photo = "https://cdn.example.com/products/3992824.jpg"
+    async def request(path, payload):
+        if path == "/exa/contents/":
+            response = page()
+            response["results"][0]["image"] = photo
+            return response
+        return structured()
+    monkeypatch.setattr(snowchat, "request", request)
+    result = asyncio.run(snowchat.analyze_snowchat_link(URL))
+    assert result.image_url == photo
+    assert result.model_dump(by_alias=True)["imageUrl"] == photo
+
+
+@pytest.mark.parametrize("candidate", [None, "javascript:alert(1)", "https://127.0.0.1/a.jpg",
+                                       "https://user:pass@cdn.example.com/a.jpg",
+                                       "https://cdn.example.com:8443/a.jpg", "http://cdn.example.com/a.jpg"])
+def test_invalid_or_missing_image(candidate):
+    assert snowchat.exa_product_image({"image": candidate}, URL) is None
