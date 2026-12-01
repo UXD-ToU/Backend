@@ -5,11 +5,12 @@ import logging
 import os
 import time
 from urllib.parse import urlsplit, parse_qs
+from ipaddress import ip_address
 
 import httpx
 
 from app.photo_analysis import jpeg_data_url, PROMPT, PhotoEvidence, KRW_AMOUNT
-from app.product_page import parse_price
+from app.product_page import parse_price, image_url
 from app.schemas import AnalysisResult, ApiError
 from app.bright_data import normalize_url
 
@@ -147,6 +148,29 @@ async def extract_claude_tool(page):
     raise ValueError("structured tool result missing")
 
 
+def exa_product_image(row, url):
+    # Exa's image field is page-level imagery; never generate a URL with the LLM.
+    candidate = row.get("image")
+    if not isinstance(candidate, str) or not candidate.startswith(("https://", "http://")):
+        return None
+    try:
+        photo = image_url(candidate, url)
+        if not photo or len(photo) > 4096 or any(c.isspace() or ord(c) < 32 or c == chr(92) for c in photo):
+            return None
+        parsed = urlsplit(photo)
+        host = parsed.hostname
+        if parsed.scheme != "https" or not host or "." not in host or host.endswith((".local", ".localhost", ".internal")) or parsed.port not in (None, 443):
+            return None
+        try:
+            ip_address(host)
+            return None
+        except ValueError:
+            pass
+        return photo
+    except ValueError:
+        return None
+
+
 async def analyze_snowchat_link(url):
     url = normalize_url(url)
     data = await request("/exa/contents/", {
@@ -168,12 +192,14 @@ async def analyze_snowchat_link(url):
         raise link_unavailable("Exa page text missing")
     title = row.get("title")
     page = {"title": title[:300] if isinstance(title, str) else "", "text": text[:MAX_PAGE_CHARS]}
+    photo = exa_product_image(row, url)
     best = None
     for extract in (extract_structured, extract_claude_tool):
         try:
             async with asyncio.timeout(25):
                 record = await extract(page)
                 result = record_result(record, page["text"])
+                result.image_url = photo
             if best is None or sum(v is not None for v in (result.brand, result.price)) > sum(v is not None for v in (best.brand, best.price)):
                 best = result
             if best.brand and best.price is not None:
@@ -189,7 +215,7 @@ async def analyze_snowchat_link(url):
             logger.warning("Snowchat link extractor failed: %s reason=%s", extract.__name__, type(exc).__name__)
     if best is None:
         raise link_unavailable("both structured extractors failed")
-    logger.info("Snowchat link extracted: name=true brand=%s price=%s", bool(best.brand), best.price is not None)
+    logger.info("Snowchat link extracted: name=true brand=%s price=%s image=%s", bool(best.brand), best.price is not None, bool(best.image_url))
     return best
 
 
