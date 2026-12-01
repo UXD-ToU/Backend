@@ -4,22 +4,24 @@ import os
 import httpx
 
 from app.photo_analysis import analyze_photo
-from app.bright_data import dataset_for, analyze_bright_data
+from app.bright_data import dataset_for, collector_for, analyze_bright_data
 from app.product_fetch import validate_url
 from app.product_fetch import analyze_link
 from app.schemas import AnalysisResult, ApiError
 
 ANALYSIS_TIMEOUT_SECONDS = 15
+BRIGHT_DATA_TIMEOUT_SECONDS = 65
 
 
 async def analyze(source: str | bytes) -> AnalysisResult:
-    dataset = dataset_for(source) if isinstance(source, str) and os.getenv('BRIGHT_DATA_API_KEY', '').strip() else None
+    enabled = isinstance(source, str) and bool(os.getenv('BRIGHT_DATA_API_KEY', '').strip())
+    collector = collector_for(source) if enabled else None
+    dataset = dataset_for(source) if enabled and not collector else None
     try:
-        # Keep the existing frontend deadline and photo behavior.
-        async with asyncio.timeout(ANALYSIS_TIMEOUT_SECONDS):
-            if dataset and isinstance(source, str):
+        async with asyncio.timeout(BRIGHT_DATA_TIMEOUT_SECONDS if collector or dataset else ANALYSIS_TIMEOUT_SECONDS):
+            if (collector or dataset) and isinstance(source, str):
                 validate_url(source)
-                return await analyze_bright_data(source, dataset)
+                return await analyze_bright_data(source, collector or dataset, custom=bool(collector))
             if isinstance(source, bytes):
                 return await analyze_photo(source)
             async with httpx.AsyncClient(
