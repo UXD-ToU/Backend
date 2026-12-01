@@ -1,6 +1,6 @@
 # To.U Backend
 
-대표 사진이나 상품 링크로 상품 정보를 분석하는 FastAPI 서버입니다. 사진은 Groq의 이미지 모델로 분석합니다. 서버는 사진과 분석 결과를 영구 저장하지 않습니다. 로그인, 데이터베이스, Swagger UI 없이 실행됩니다.
+대표 사진이나 상품 링크로 상품 정보를 분석하는 FastAPI 서버입니다. 사진은 Groq의 이미지 모델로 분석합니다. 서버는 사진과 분석 결과를 영구 저장하지 않습니다. Swagger UI와 로그인 없이 실행됩니다. 토너먼트 후보와 첫 완료 결과는 SQLite에 저장합니다.
 
 ## 로컬 실행
 
@@ -118,3 +118,18 @@ Keep GROQ_API_KEY and TOU_CORS_ORIGINS. Add exact approved hosts to TOU_PRODUCT_
 ## Snowchat / BAZE Gateway
 
 Set SNOWCHAT_API_KEY and SNOWCHAT_BASE_URL=https://factchat-cloud.mindlogic.ai/v1/gateway in Render. SNOWCHAT_LINK_MODEL is optional (default gpt-6.2-sol); SNOWCHAT_VISION_MODEL remains claude-haiku-5-5. Link analysis retrieves one exact product page via Exa Contents, then extracts with strict JSON Schema via Chat Completions. If parsing, provider support, or field completeness fails, Claude Sonnet 5 forced tool output is tried once, subject to the total 65-second link deadline. Each extractor has a 25-second cap. Authentication, quota and policy errors do not trigger another paid call. Exa page URL and price evidence are checked; partial fields may be null. Exa Contents requests extras.imageLinks=5. Link responses include imageUrls (up to five distinct HTTPS candidates) and the backward-compatible imageUrl (first candidate or null). Musinsa candidates require the msscdn host and matching product ID in the URL path; common decorative images are excluded. Other shops use filename-based filtering, not guaranteed product identification. Missing images never fail text extraction. No extra model call; Exa extras availability and cost require live verification. Existing image analysis and response DTO are unchanged. Logs record provider stage and timing without credentials or raw page content. Actual model schema/tool support and live product coverage require verification. Public deployment needs access controls and budget limits.
+
+## 공유 토너먼트
+
+공유 링크에는 추측하기 어려운 토너먼트 ID가 포함됩니다. 링크를 가진 방문자는 로그인 없이 후보를 열고 토너먼트에 참여할 수 있습니다. 첫 완료 결과만 만든 사람의 최근 토너먼트에 표시되며, 이후 방문자는 각자 토너먼트를 진행할 수 있습니다. 공유 화면에 나타나는 후보의 상품명, 가격, 대표 사진만 전송합니다.
+
+| 요청 | 동작 |
+| --- | --- |
+| `POST /api/v1/tournaments` | `candidates`에 선택 순서대로 2~16개의 `{id, name, price, image}`를 보내 공유 ID 생성 |
+| `GET /api/v1/tournaments/{id}` | 후보와 첫 우승 후보 ID(`winnerId`) 조회 |
+| `GET /api/v1/tournaments/{id}/status` | 첫 우승 후보 ID만 조회 |
+| `POST /api/v1/tournaments/{id}/finish` | 대결 순서대로 고른 후보 ID를 `choices`에 보내 우승 결과 제출. 응답의 `winnerId`는 해당 참가자의 결과이며 `firstWinnerId`는 처음 저장된 결과 |
+
+후보는 선택 순서대로 두 개씩 대결하며, 홀수 라운드의 마지막 후보는 다음 라운드로 진출합니다. 대표 사진은 HTTP(S) 주소 또는 JPEG·PNG·WebP 데이터 URL을 허용합니다. 서버는 외부 사진 주소를 조회하지 않습니다.
+
+배포 시 `TOU_TOURNAMENT_DB`를 재시작 뒤에도 유지되는 쓰기 가능한 볼륨의 파일 경로로 설정하고, 같은 DB 파일을 쓰는 인스턴스에서 서비스하세요. 기본값은 `data/tournaments.sqlite3`입니다. 프론트엔드에 해당 서버의 `VITE_API_BASE_URL`을 지정하고 백엔드의 `TOU_CORS_ORIGINS`에 배포된 프론트 출처를 추가해야 외부 공유 링크가 동작합니다.
