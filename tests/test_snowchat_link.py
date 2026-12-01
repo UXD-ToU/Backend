@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -6,46 +7,76 @@ from app import snowchat
 from app.schemas import ApiError
 
 URL = "https://www.musinsa.com/products/3992824"
+RECORD = {"name": "상품", "brand": "브랜드", "visible_price": "39,000원"}
 
 
-def test_exa_haiku_link(monkeypatch):
+def page(text="상품 브랜드 39,000원", url=URL):
+    return {"results": [{"url": url, "title": "상품", "text": text}]}
+
+
+def structured(record=RECORD):
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(record)}}]}
+
+
+def test_exa_structured_link(monkeypatch):
     calls = []
+    monkeypatch.delenv("SNOWCHAT_LINK_MODEL", raising=False)
     async def request(path, payload):
         calls.append(path)
         if path == "/exa/contents/":
             assert payload["urls"] == [URL]
-            return {"results": [{"url": URL, "title": "상품", "text": "상품 브랜드 39,000원"}]}
-        assert payload["model"] == "claude-haiku-5-5"
-        return {"content": [{"type": "text", "text": '{"name":"상품","brand":"브랜드","visible_price":"39,000원"}'}]}
+            return page()
+        assert payload["model"] == "gpt-6.2-sol"
+        assert payload["response_format"]["json_schema"]["strict"]
+        return structured()
     monkeypatch.setattr(snowchat, "request", request)
     result = asyncio.run(snowchat.analyze_snowchat_link(URL))
     assert (result.name, result.brand, result.price) == ("상품", "브랜드", 39000)
-    assert calls == ["/exa/contents/", "/claude/v1/messages/"]
+    assert calls == ["/exa/contents/", "/chat/completions/"]
 
 
-def test_no_page_no_llm_charge(monkeypatch):
-    async def request(path, payload):
-        assert path == "/exa/contents/"
-        return {"results": []}
-    monkeypatch.setattr(snowchat, "request", request)
-    with pytest.raises(ApiError) as error:
-        asyncio.run(snowchat.analyze_snowchat_link(URL))
-    assert error.value.status == 502
-
-
-def test_unverified_price_is_null(monkeypatch):
+def test_invalid_json_falls_back_to_tool(monkeypatch):
     async def request(path, payload):
         if path == "/exa/contents/":
-            return {"results": [{"url": URL, "text": "상품 브랜드"}]}
-        return {"content": [{"type": "text", "text": '{"name":"상품","brand":"브랜드","visible_price":"39,000원"}'}]}
+            return page()
+        if path == "/chat/completions/":
+            return {"choices": [{"message": {"content": "not JSON"}}]}
+        assert payload["model"] == "claude-sonnet-5"
+        return {"content": [{"type": "tool_use", "name": "return_product", "input": RECORD}]}
+    monkeypatch.setattr(snowchat, "request", request)
+    assert asyncio.run(snowchat.analyze_snowchat_link(URL)).price == 39000
+
+
+@pytest.mark.parametrize("response", [{"results": []}, page(url="https://www.musinsa.com/products/123")])
+def test_unmatched_page_no_llm(monkeypatch, response):
+    async def request(path, payload):
+        assert path == "/exa/contents/"
+        return response
+    monkeypatch.setattr(snowchat, "request", request)
+    with pytest.raises(ApiError):
+        asyncio.run(snowchat.analyze_snowchat_link(URL))
+
+
+def test_unverified_price_partial_success(monkeypatch):
+    async def request(path, payload):
+        if path == "/exa/contents/":
+            return page("상품 브랜드")
+        if path == "/chat/completions/":
+            return structured()
+        return {"content": [{"type": "tool_use", "name": "return_product", "input": RECORD}]}
     monkeypatch.setattr(snowchat, "request", request)
     assert asyncio.run(snowchat.analyze_snowchat_link(URL)).price is None
 
 
-def test_wrong_product_rejected(monkeypatch):
+def test_no_retry_on_quota_error(monkeypatch):
+    calls = []
     async def request(path, payload):
-        assert path == "/exa/contents/"
-        return {"results": [{"url": "https://www.musinsa.com/products/123", "text": "다른 상품"}]}
+        calls.append(path)
+        if path == "/exa/contents/":
+            return page()
+        raise ApiError(503, "ANALYSIS_FAILED", "quota")
     monkeypatch.setattr(snowchat, "request", request)
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError) as error:
         asyncio.run(snowchat.analyze_snowchat_link(URL))
+    assert error.value.status == 503
+    assert calls == ["/exa/contents/", "/chat/completions/"]
