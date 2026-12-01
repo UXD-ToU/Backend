@@ -107,3 +107,12 @@ Groq 키 없이 실행하면 브라우저와 HTML 파서로 확인한 필드만 
 
 Linux에서 Chromium과 실행에 필요한 시스템 라이브러리를 함께 설치하려면
 `python -m playwright install --with-deps chromium`을 실행하세요.
+
+
+## Bright Data Web Scraper API (optional)
+
+Set BRIGHT_DATA_API_KEY in Render Environment, never in frontend code. Set TOU_PRODUCT_HOSTS to the exact approved public product hosts (retain existing hosts), e.g. www.coupang.com,coupang.com,smartstore.naver.com,brand.naver.com,www.musinsa.com,mobile.a-bly.com,m.a-bly.com,zigzag.kr,www.zigzag.kr.
+
+Coupang and Naver SmartStore use documented default dataset IDs gd_mcsxmfqptpufr191p and gd_m9qqjxxr1hab7okefj. Override with BRIGHT_DATA_COUPANG_DATASET_ID or BRIGHT_DATA_NAVER_DATASET_ID if necessary.
+For other shops create a product-by-URL scraper with input url and output title/name, brand, final_price/price (KRW), image_url/images; set BRIGHT_DATA_MUSINSA_DATASET_ID, BRIGHT_DATA_ABLY_DATASET_ID, BRIGHT_DATA_ZIGZAG_DATASET_ID. Verify actual schema and product URL patterns before enabling. No invented dataset IDs.
+Only direct HTTPS product URLs on approved hosts are sent to Bright Data. Short links and unconfigured shops use existing HTML analysis. Configured Bright Data requests use trigger/progress/snapshot and preserve the existing response contract. A failed job returns 502; jobs exceeding the existing 15-second deadline return 504 and may still consume provider quota. Missing fields remain null. Photo analysis is unchanged. Set a provider spending limit before public deployment; existing endpoint has no authentication or rate limit. Consider protecting it before enabling paid usage. Use only permitted public product data.
