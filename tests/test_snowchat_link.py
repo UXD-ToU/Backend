@@ -25,6 +25,7 @@ def test_exa_structured_link(monkeypatch):
         calls.append(path)
         if path == "/exa/contents/":
             assert payload["urls"] == [URL]
+            assert payload["extras"] == {"imageLinks": 5}
             return page()
         assert payload["model"] == "gpt-6.2-sol"
         assert payload["response_format"]["json_schema"]["strict"]
@@ -83,7 +84,7 @@ def test_no_retry_on_quota_error(monkeypatch):
 
 
 def test_link_returns_exa_image(monkeypatch):
-    photo = "https://cdn.example.com/products/3992824.jpg"
+    photo = "https://image.msscdn.net/images/goods_img/3992824/3992824_big.jpg"
     async def request(path, payload):
         if path == "/exa/contents/":
             response = page()
@@ -101,3 +102,36 @@ def test_link_returns_exa_image(monkeypatch):
                                        "https://cdn.example.com:8443/a.jpg", "http://cdn.example.com/a.jpg"])
 def test_invalid_or_missing_image(candidate):
     assert snowchat.exa_product_image({"image": candidate}, URL) is None
+
+
+def test_exa_images_filtered_and_deduplicated():
+    prefix = "https://image.msscdn.net/images/goods_img/20240326/3992824/"
+    first = prefix + "3992824_big.jpg"
+    second = prefix + "3992824_2.jpg"
+    row = {"image": first, "extras": {"imageLinks": [
+        first, "https://image.msscdn.net/logo.png",
+        "https://image.msscdn.net/images/goods_img/123/123_big.jpg",
+        second, "https://127.0.0.1/3992824.jpg",
+    ]}}
+    assert snowchat.exa_product_images(row, URL) == [first, second]
+
+
+def test_exa_images_max_five():
+    prefix = "https://image.msscdn.net/images/goods_img/3992824/"
+    photos = [prefix + f"3992824_{i}.jpg" for i in range(7)]
+    assert snowchat.exa_product_images({"image": photos[0], "extras": {"imageLinks": photos[1:]}}, URL) == photos[:5]
+
+
+def test_link_returns_multiple_images(monkeypatch):
+    photos = ["https://image.msscdn.net/images/goods_img/3992824/3992824_big.jpg",
+              "https://image.msscdn.net/images/goods_img/3992824/3992824_2.jpg"]
+    async def request(path, payload):
+        if path == "/exa/contents/":
+            response = page()
+            response["results"][0]["extras"] = {"imageLinks": photos}
+            return response
+        return structured()
+    monkeypatch.setattr(snowchat, "request", request)
+    result = asyncio.run(snowchat.analyze_snowchat_link(URL))
+    assert result.model_dump(by_alias=True)["imageUrls"] == photos
+    assert result.image_url == photos[0]
