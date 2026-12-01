@@ -28,7 +28,10 @@ async def request(path, payload):
     key = os.getenv("SNOWCHAT_API_KEY", "").strip()
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(55, connect=10), trust_env=False, follow_redirects=False) as client:
-            response = await client.post(base + path, headers={"Authorization": f"Bearer {key}"}, json=payload)
+            headers = {"Authorization": f"Bearer {key}"}
+            if path.startswith("/claude/"):
+                headers["anthropic-version"] = "2023-06-01"
+            response = await client.post(base + path, headers=headers, json=payload)
             response.raise_for_status()
             logger.info("Snowchat analysis: model=%s status=%s", payload.get("model"), response.status_code)
             return response.json()
@@ -93,6 +96,8 @@ async def analyze_snowchat_link(url):
             raise ValueError("exact product source not verified")
         name = record.get("name")
         brand = record.get("brand")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("product name unavailable")
         return AnalysisResult(name=name.strip()[:300] or None if isinstance(name, str) else None,
                               brand=brand.strip()[:100] or None if isinstance(brand, str) else None,
                               price=parse_price(record.get("price")))
