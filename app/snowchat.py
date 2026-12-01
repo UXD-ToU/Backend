@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from urllib.parse import urlsplit, parse_qs
 from ipaddress import ip_address
@@ -148,9 +149,7 @@ async def extract_claude_tool(page):
     raise ValueError("structured tool result missing")
 
 
-def exa_product_image(row, url):
-    # Exa's image field is page-level imagery; never generate a URL with the LLM.
-    candidate = row.get("image")
+def validated_image(candidate, url):
     if not isinstance(candidate, str) or not candidate.startswith(("https://", "http://")):
         return None
     try:
@@ -171,11 +170,51 @@ def exa_product_image(row, url):
         return None
 
 
+MAX_PRODUCT_IMAGES = 5
+
+
+def exa_product_images(row, url):
+    extras = row.get("extras")
+    links = extras.get("imageLinks", []) if isinstance(extras, dict) else []
+    if not isinstance(links, list):
+        links = []
+    candidates = [row.get("image"), *links[:MAX_PRODUCT_IMAGES]]
+    images = []
+    product = urlsplit(url)
+    musinsa_id = re.fullmatch(r"/products/(\d+)/?", product.path) if product.hostname == "www.musinsa.com" else None
+    for candidate in candidates:
+        photo = validated_image(candidate, url)
+        if not photo or photo in images:
+            continue
+        parts = urlsplit(photo)
+        if re.search(r"(?:logo|favicon|banner|sprite|icon|placeholder|avatar)", parts.path, re.I):
+            continue
+        if musinsa_id:
+            host = parts.hostname or ""
+            if not (host == "image.msscdn.net" or host.endswith(".msscdn.net")):
+                continue
+            if not re.search(r"(?:^|/)" + re.escape(musinsa_id.group(1)) + r"(?:/|[_.-]|$)", parts.path):
+                continue
+        elif not re.search(r"\.(?:jpe?g|png|webp|avif)(?:$|/)", parts.path, re.I):
+            continue
+        images.append(photo)
+        if len(images) == MAX_PRODUCT_IMAGES:
+            break
+    logger.info("Snowchat link image candidates: extras=%d selected=%d", len(links), len(images))
+    return images
+
+
+def exa_product_image(row, url):
+    images = exa_product_images(row, url)
+    return images[0] if images else None
+
+
 async def analyze_snowchat_link(url):
     url = normalize_url(url)
     data = await request("/exa/contents/", {
         "urls": [url],
         "text": {"maxCharacters": MAX_PAGE_CHARS},
+        "extras": {"imageLinks": MAX_PRODUCT_IMAGES},
     })
     rows = data.get("results") if isinstance(data, dict) else None
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
@@ -192,7 +231,8 @@ async def analyze_snowchat_link(url):
         raise link_unavailable("Exa page text missing")
     title = row.get("title")
     page = {"title": title[:300] if isinstance(title, str) else "", "text": text[:MAX_PAGE_CHARS]}
-    photo = exa_product_image(row, url)
+    photos = exa_product_images(row, url)
+    photo = photos[0] if photos else None
     best = None
     for extract in (extract_structured, extract_claude_tool):
         try:
@@ -200,6 +240,7 @@ async def analyze_snowchat_link(url):
                 record = await extract(page)
                 result = record_result(record, page["text"])
                 result.image_url = photo
+                result.image_urls = photos
             if best is None or sum(v is not None for v in (result.brand, result.price)) > sum(v is not None for v in (best.brand, best.price)):
                 best = result
             if best.brand and best.price is not None:
@@ -215,7 +256,7 @@ async def analyze_snowchat_link(url):
             logger.warning("Snowchat link extractor failed: %s reason=%s", extract.__name__, type(exc).__name__)
     if best is None:
         raise link_unavailable("both structured extractors failed")
-    logger.info("Snowchat link extracted: name=true brand=%s price=%s image=%s", bool(best.brand), best.price is not None, bool(best.image_url))
+    logger.info("Snowchat link extracted: name=true brand=%s price=%s image=%s image_count=%d", bool(best.brand), best.price is not None, bool(best.image_url), len(best.image_urls))
     return best
 
 
