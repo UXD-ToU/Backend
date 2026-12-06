@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException
 from app.analysis import analyze
 from app.schemas import AnalysisResult, ApiError
 from app.tournaments import router as tournaments_router
+from app.community import router as community_router
 
 MAX_IMAGE_BYTES = 3_000_000
 MAX_IMAGE_PIXELS = 20_000_000
@@ -21,6 +22,7 @@ IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(tournaments_router)
+app.include_router(community_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -29,7 +31,7 @@ app.add_middleware(
         if origin.strip()
     ],
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
